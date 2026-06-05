@@ -8,18 +8,6 @@ try:
 except ImportError:
     simpy = None
 
-class UIModelagem:
-    def __init__(self):
-        self.contas = []
-        self.transacoes = []
-
-    def adicionar_conta(self, conta):
-        self.contas.append(conta)
-
-    def atribuir_transacao(self, transacao):
-        self.transacoes.append(transacao)
-
-
 NODE_RADIUS = 40
 NODE_FILL = "#f7f3d9"
 NODE_OUTLINE = "#333333"
@@ -300,13 +288,6 @@ class AccountNode:
         if edge in self.edges:
             self.edges.remove(edge)
 
-def _common_numeric_variable_names(src: AccountNode, dst: AccountNode):
-    """Return variable names that are numeric (float/int) on both nodes."""
-    src_names = {v["name"] for v in src.variables if v["type"] in ("float", "int")}
-    dst_names = {v["name"] for v in dst.variables if v["type"] in ("float", "int")}
-    return sorted(src_names & dst_names)
-
-
 class TransactionEdge:
     def __init__(self, canvas, src: AccountNode, dst: AccountNode, variable_name="", amount=0.0):
         self.canvas = canvas
@@ -441,7 +422,9 @@ class EdgeEditDialog(simpledialog.Dialog):
         super().__init__(parent, title="Editar Transação")
 
     def body(self, master):
-        common = _common_numeric_variable_names(self._edge.src, self._edge.dst)
+        common = []
+        for variable in self._edge.src.variables:
+            common.append(variable.get('name'))
         tk.Label(master, text="Variável (origem e destino):").grid(row=0, column=0, sticky="w")
         self.e_var = ttk.Combobox(master, values=common, width=20)
         if self._edge.variable_name and self._edge.variable_name in common:
