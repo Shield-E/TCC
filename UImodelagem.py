@@ -8,6 +8,18 @@ try:
 except ImportError:
     simpy = None
 
+class UIModelagem:
+    def __init__(self):
+        self.contas = []
+        self.transacoes = []
+
+    def adicionar_conta(self, conta):
+        self.contas.append(conta)
+
+    def atribuir_transacao(self, transacao):
+        self.transacoes.append(transacao)
+
+
 NODE_RADIUS = 40
 NODE_FILL = "#f7f3d9"
 NODE_OUTLINE = "#333333"
@@ -45,6 +57,9 @@ def _default_value(typ: str):
 
 # --- Model save/load (JSON) ---
 
+MODEL_FORMAT_VERSION = 1
+
+
 def export_model_to_dict(app):
     """Export current canvas model to a serializable dict (nodes + edges)."""
     nodes = []
@@ -57,7 +72,12 @@ def export_model_to_dict(app):
                 "value": v["value"],
                 "allow_negative": v.get("allow_negative", True),
             })
-        nodes.append({"name": node.name, "x": node.x, "y": node.y, "variables": vars_ser})
+        nodes.append({
+            "name": node.name,
+            "x": float(node.x),
+            "y": float(node.y),
+            "variables": vars_ser,
+        })
     edges = []
     for edge in app.edges:
         edges.append({
@@ -66,7 +86,11 @@ def export_model_to_dict(app):
             "variable_name": edge.variable_name,
             "amount": edge.amount,
         })
-    return {"nodes": nodes, "edges": edges}
+    return {
+        "format_version": MODEL_FORMAT_VERSION,
+        "nodes": nodes,
+        "edges": edges,
+    }
 
 
 def save_model_to_file(app):
@@ -92,6 +116,66 @@ def load_model_from_file(path):
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data
+
+
+def load_model_into_app(app, model):
+    """Replace the canvas contents with nodes/edges from a loaded model dict."""
+    if not isinstance(model.get("nodes"), list):
+        raise ValueError("O arquivo não contém uma lista de nós válida.")
+    if not isinstance(model.get("edges"), list):
+        raise ValueError("O arquivo não contém uma lista de transações válida.")
+
+    app.clear_model()
+    nodes_by_name = {}
+    for nd in model["nodes"]:
+        name = nd.get("name", "").strip()
+        if not name:
+            raise ValueError("Encontrado nó sem nome no arquivo.")
+        if name in nodes_by_name:
+            raise ValueError(f"Nome de conta duplicado no arquivo: '{name}'.")
+        x = float(nd.get("x", 0))
+        y = float(nd.get("y", 0))
+        variables = [dict(v) for v in nd.get("variables", [])]
+        if not variables:
+            variables = None
+        node = app.create_node(x, y, name=name, variables=variables)
+        nodes_by_name[name] = node
+
+    for ed in model["edges"]:
+        src_name = ed.get("src", "")
+        dst_name = ed.get("dst", "")
+        if src_name not in nodes_by_name:
+            raise ValueError(f"Transação referencia conta origem inexistente: '{src_name}'.")
+        if dst_name not in nodes_by_name:
+            raise ValueError(f"Transação referencia conta destino inexistente: '{dst_name}'.")
+        src = nodes_by_name[src_name]
+        dst = nodes_by_name[dst_name]
+        edge = src.connect_to(
+            dst,
+            variable_name=ed.get("variable_name", ""),
+            amount=float(ed.get("amount", 0)),
+        )
+        app.edges.append(edge)
+
+    app.set_mode("seleção")
+    return len(nodes_by_name), len(model["edges"])
+
+
+def import_model_from_file(app):
+    """Open a file dialog and load a model JSON onto the canvas."""
+    path = filedialog.askopenfilename(
+        filetypes=[("JSON", "*.json"), ("Todos", "*.*")],
+        title="Carregar modelo",
+    )
+    if not path:
+        return
+    try:
+        model = load_model_from_file(path)
+        n_nodes, n_edges = load_model_into_app(app, model)
+        app.log_message(f"Modelo carregado: {n_nodes} conta(s), {n_edges} transação(ões) — {path}")
+        messagebox.showinfo("Carregar modelo", f"Modelo carregado com sucesso.\n{n_nodes} conta(s), {n_edges} transação(ões).")
+    except Exception as e:
+        messagebox.showerror("Erro ao carregar", str(e))
 
 
 def run_simulation(model, sim_time, cycle_time):
@@ -288,6 +372,13 @@ class AccountNode:
         if edge in self.edges:
             self.edges.remove(edge)
 
+def _common_numeric_variable_names(src: AccountNode, dst: AccountNode):
+    """Return variable names that are numeric (float/int) on both nodes."""
+    src_names = {v["name"] for v in src.variables if v["type"] in ("float", "int")}
+    dst_names = {v["name"] for v in dst.variables if v["type"] in ("float", "int")}
+    return sorted(src_names & dst_names)
+
+
 class TransactionEdge:
     def __init__(self, canvas, src: AccountNode, dst: AccountNode, variable_name="", amount=0.0):
         self.canvas = canvas
@@ -422,9 +513,7 @@ class EdgeEditDialog(simpledialog.Dialog):
         super().__init__(parent, title="Editar Transação")
 
     def body(self, master):
-        common = []
-        for variable in self._edge.src.variables:
-            common.append(variable.get('name'))
+        common = _common_numeric_variable_names(self._edge.src, self._edge.dst)
         tk.Label(master, text="Variável (origem e destino):").grid(row=0, column=0, sticky="w")
         self.e_var = ttk.Combobox(master, values=common, width=20)
         if self._edge.variable_name and self._edge.variable_name in common:
@@ -807,6 +896,7 @@ class App(tk.Tk):
         btn_sim = tk.Button(toolbar, text="Exemplo Padaria", command=self.create_bakery_example)
         btn_sim.pack(side=tk.LEFT, padx=8)
         tk.Button(toolbar, text="Salvar modelo", command=lambda: save_model_to_file(self)).pack(side=tk.LEFT, padx=4)
+        tk.Button(toolbar, text="Carregar modelo", command=lambda: import_model_from_file(self)).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="Simulação", command=self._open_simulation_dialog).pack(side=tk.LEFT, padx=4)
         tk.Button(toolbar, text="Análise simulação", command=self._open_analysis_dialog).pack(side=tk.LEFT, padx=4)
 
@@ -842,6 +932,21 @@ class App(tk.Tk):
         if self.selected_edge:
             self.selected_edge.set_selected(False)
             self.selected_edge = None
+
+    def clear_model(self):
+        """Remove all nodes and edges from the canvas without per-item log messages."""
+        for edge in list(self.edges):
+            edge.destroy()
+        self.edges.clear()
+        for node in list(self.nodes):
+            for item in (node.id_circle, node.id_text):
+                if item:
+                    self.canvas.delete(item)
+            for vid in node.id_vars:
+                self.canvas.delete(vid)
+        self.nodes.clear()
+        self.connect_src = None
+        self.selected_edge = None
 
     def on_canvas_click(self, event):
         mode = self.current_mode.get()
@@ -948,11 +1053,7 @@ class App(tk.Tk):
         dlg.transient(self)
 
     def create_bakery_example(self):
-        # Clear canvas
-        for node in list(self.nodes):
-            self.delete_node(node)
-        for edge in list(self.edges):
-            self.delete_edge(edge)
+        self.clear_model()
         # All accounts: variable "Pao" (int), cannot go negative. Estoque starts with 100.
         pao_var = {"name": "Pao", "type": "int", "value": 0, "allow_negative": False}
         pao_estoque = {"name": "Pao", "type": "int", "value": 100, "allow_negative": False}
